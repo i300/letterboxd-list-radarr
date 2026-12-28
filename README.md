@@ -4,12 +4,12 @@ Connect radarr to letterboxd.com lists
 
 ## Usage
 
-This service is hosted on render. That way you don't have to run the service yourself (but you can, see below).
+This is a fork of [screeny05/letterboxd-list-radarr](https://github.com/screeny05/letterboxd-list-radarr), made for running locally. See [Running](#running) for how to start it.
 
 ### Radarr v3 and up
 
 1. Configure a new list in radarr, using the _Custom Lists_ provider.
-2. Set _List URL_ to `https://letterboxd-list-radarr.onrender.com` followed by the path to your list in letterboxd. For example: `https://letterboxd-list-radarr.onrender.com/screeny05/list/jackie-chan-the-definitive-list/`
+2. Set _List URL_ to `http://localhost:5000` followed by the path to your list in letterboxd. For example: `http://localhost:5000/screeny05/list/jackie-chan-the-definitive-list/`
 3. Configure the rest of the settings to your liking
 4. Test & Save.
 
@@ -18,7 +18,7 @@ If there are any problems with v3, feel free to open an issue.
 ### Radarr v2
 
 1. Configure a new list in radarr, using the _Radarr Lists_ provider.
-2. Set _Radarr API URL_ to `https://letterboxd-list-radarr.onrender.com` (or your custom one, if you choose self-hosting)
+2. Set _Radarr API URL_ to `http://localhost:5000`
 3. Set _Path to list_ to whatever appears in the URL for the list of your choosing after `letterboxd.com`.
 
 ### Supported Lists:
@@ -62,76 +62,48 @@ The following options are currently supported:
 
 This means that letterboxd.com does not allow this URL to be crawled per their [robots.txt](https://letterboxd.com/robots.txt). Your URL probably contains sorting or expensive queries by letterboxd. Check the linked file to ensure your given URL does not match any of the listed paths.
 
-## Self-hosting
+## Running
 
-### Using render
+There is no authentication, so only make the service reachable for the machines that need it. All examples below only listen on `127.0.0.1`.
 
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy)
-
-It might take a few minutes after deploying to render, before the instance becomes available.
-
-Be aware that render currently has a [free limit](https://render.com/docs/free) of 750h/month. That's exactly enough to run this single service for the whole month.
-
-### Using heroku
-
-[![Deploy](https://www.herokucdn.com/deploy/button.svg)](https://heroku.com/deploy)
-
-If you are planning on running this instance for a lot of movies, be sure to set the correct cache-eviction policy for the redis:
+### Using docker or podman
 
 ```
-heroku redis:maxmemory <name-of-redis-instance> --policy allkeys-lfu
-```
-
-### Using docker
-
-#### Pre-built docker-image
-
-You will get the newest image by pulling `screeny05/letterboxd-list-radarr:latest`. The image is available for both x86-64 and arm64.
-
-Here is an example of how to use the image with docker-compose:
-
-```
-version: "3.8"
-services:
-    web:
-        image: screeny05/letterboxd-list-radarr:latest
-        ports:
-            - 5000:5000
-        environment:
-            - REDIS_URL=redis://redis:6379
-        depends_on:
-            - redis
-    redis:
-        image: redis:6.0
-```
-
-For optimal configuration of redis, please check out the [redis.conf](redis.conf) file in this repository.
-
-#### Building it yourself
-
-```
-git clone git@github.com:screeny05/letterboxd-list-radarr.git
+git clone https://github.com/i300/letterboxd-list-radarr.git
 cd letterboxd-list-radarr
-npm install
-docker-compose up -d
+docker compose up -d --build
 ```
 
-The file redis.conf can be used to configure your own settings for redis. It comes with a memory-limit of 256mb by default. You might want to increase that based on your usage.
+Your local instance will be available at `http://localhost:5000`.
 
-Your local instance will be available on port 5000 `http://localhost:5000`
+The image doesn't need root, any capabilities or a writable filesystem, and it works with rootless podman. The provided [docker-compose.yml](docker-compose.yml) enforces all of that. If you run radarr in a container as well, put both on the same network and use `http://web:5000` instead of publishing a port.
 
-### Local & development
+Some rootless hosts always run containers as uid 0. That id is mapped to your own unprivileged user, and the remaining restrictions still apply.
 
-You need a working redis-instance, which is used for caching movie- & list-data.
+### Using node
+
+Requires node 22.12 or newer.
+
+```
+npm ci
+npm run build
+HOST=127.0.0.1 npm start
+```
+
+### Configuration
 
 Following environment-params are supported:
 
--   `REDIS_URL` - A [redis connection string](https://github.com/ServiceStack/ServiceStack.Redis#redis-connection-strings) to your redis-instance
--   `PORT` - The http-port which the application listens on
--   `LOG_LEVEL` - Set to `debug` for more info. Defaults to `info`
+-   `PORT` - The http-port which the application listens on. Defaults to `5000`
+-   `HOST` - The address which the application listens on. Defaults to `0.0.0.0`, which is all interfaces
+-   `LOG_LEVEL` - Set to `info` for fewer logs. Defaults to `debug`
 -   `USER_AGENT` - Allows you to set your own user-agent string
 
-1. Clone this repo
-2. Make sure you have configured the env-variables
-3. `npm install`
-4. `npm run watch`
+### Caching
+
+Lists are cached for 30 minutes, popular movies for 2 hours and movie details for 30 days. The cache is kept in memory and limited in size, so there is nothing to set up. It starts empty after a restart, which makes the first request for every list slower.
+
+## Development
+
+-   `npm run watch` - Run with debug logs and restart on changes
+-   `npm test` - Run the tests

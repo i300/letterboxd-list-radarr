@@ -1,5 +1,6 @@
 import { getCollection } from "./collection";
-import { getListCached, LetterboxdPoster } from "./list";
+import { getListCached } from "./list";
+import { LetterboxdPoster } from "./util";
 import { getTaggedLists } from "./tagged-lists";
 import { getCachedFilmsPopular } from "./films-popular";
 import { getStudioCached } from "./studio";

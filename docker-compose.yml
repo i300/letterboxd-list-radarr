@@ -1,21 +1,16 @@
-# This docker-compose.yaml serves as development environment.
-version: "3.8"
 services:
     web:
-        image: node:15.3.0-alpine3.10
+        build: .
+        image: localhost/letterboxd-list-radarr:latest
         ports:
-            - 4200:4200
-        working_dir: /home/node/app
-        volumes:
-            - ./:/home/node/app
+            # Only reachable from this machine. There is no authentication,
+            # so don't expose it any further than you have to.
+            - 127.0.0.1:5000:5000
         environment:
-            - REDIS_URL=redis://redis:6379
-            - PORT=4200
-        user: node
-        command: npm run watch
-    redis:
-        image: redis:6.0
-        command: redis-server /usr/local/etc/redis/redis.conf --appendonly yes
-        volumes:
-            - ./redis-data/:/data
-            - ./redis.conf:/usr/local/etc/redis/redis.conf
+            - LOG_LEVEL=info
+        read_only: true
+        cap_drop:
+            - ALL
+        security_opt:
+            - no-new-privileges:true
+        restart: unless-stopped

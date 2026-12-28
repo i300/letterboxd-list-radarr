@@ -1,6 +1,5 @@
-import { LetterboxdPoster } from "./lib/letterboxd/list";
 import express from "express";
-import { normalizeSlug } from "./lib/letterboxd/util";
+import { LetterboxdPoster, normalizeSlug } from "./lib/letterboxd/util";
 import { transformLetterboxdMovieToRadarr } from "./lib/radarr/transform";
 import {
     getMoviesDetailCached,
@@ -9,15 +8,17 @@ import {
 import { sendChunkedJson } from "./lib/express/send-chunked-json";
 import { fetchPostersFromSlug } from "./lib/letterboxd";
 import { logger } from "./lib/logger";
-import { cache } from "./lib/cache";
 
 const appLogger = logger.child({ module: "App" });
 
-const PORT = process.env.PORT || 5000;
+const PORT = Number(process.env.PORT || 5000);
+const HOST = process.env.HOST || "0.0.0.0";
 
 const app = express();
-const server = app.listen(PORT, () =>
-    appLogger.info(`Listening on port ${PORT}`)
+app.disable("x-powered-by");
+
+const server = app.listen(PORT, HOST, () =>
+    appLogger.info(`Listening on ${HOST}:${PORT}`)
 );
 
 server.keepAliveTimeout = 78;
@@ -27,6 +28,13 @@ app.get("/", (_, res) => res.send("Use letterboxd.com path as path here."));
 app.get("/favicon.ico", (_, res) => res.status(404).send());
 
 app.get(/(.*)/, async (req, res) => {
+    // The path is already decoded here and ends up in our logs. Control
+    // characters would allow forging log lines and are never part of a slug.
+    if (/[\x00-\x1f\x7f-\x9f]/.test(req.params[0])) {
+        res.status(400).send("Invalid path.");
+        return;
+    }
+
     const chunk = sendChunkedJson(res);
 
     // Abort fetching on client close
@@ -41,7 +49,7 @@ app.get(/(.*)/, async (req, res) => {
 
     const slug = normalizeSlug(req.params[0]);
     const limit = req.query.limit
-        ? Number.parseInt(req.query.limit)
+        ? Number.parseInt(String(req.query.limit))
         : undefined;
     const errorOnEmpty = req.query.errorOnEmpty
         ? req.query.errorOnEmpty !== "false"
@@ -105,6 +113,15 @@ app.get(/(.*)/, async (req, res) => {
     isFinished = true;
     chunk.end();
 });
+
+// Node doesn't stop on these signals by itself when it's running as PID 1.
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.once(signal, () => {
+        appLogger.info(`Received ${signal}, shutting down`);
+        server.close(() => process.exit(0));
+        server.closeAllConnections();
+    });
+}
 
 process.on("unhandledRejection", (reason) => {
     throw reason;

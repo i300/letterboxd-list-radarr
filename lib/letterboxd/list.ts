@@ -1,23 +1,15 @@
 import {
-    getKanpai,
-    getFirstMatch,
-    LETTERBOXD_ORIGIN,
-    LETTERBOXD_NEXT_PAGE_REGEX,
+    getPage,
+    LetterboxdPoster,
+    selectNextPage,
+    selectPosters,
 } from "./util";
-import * as cache from "../cache/index";
+import { createCache } from "../cache";
 
 // Cache Lists for 30min
 const LIST_CACHE_TIMEOUT = 30 * 60;
 
-export interface LetterboxdPoster {
-    slug: string;
-    title: string;
-}
-
-interface LetterboxdListPage {
-    next: string;
-    posters: LetterboxdPoster[];
-}
+const cache = createCache<LetterboxdPoster[]>("list", LIST_CACHE_TIMEOUT);
 
 export const getList = async (
     listSlug: string
@@ -25,10 +17,9 @@ export const getList = async (
     const posters: LetterboxdPoster[] = [];
     let nextPage: number | null = 1;
     while (nextPage) {
-        const result = await getListPaginated(listSlug, nextPage);
-        posters.push(...result.posters);
-        nextPage = Number.parseInt(result.next);
-        nextPage = Number.isNaN(nextPage) ? null : nextPage;
+        const page = await getPage(`${listSlug}page/${nextPage}/`);
+        posters.push(...selectPosters(page));
+        nextPage = selectNextPage(page, nextPage);
     }
     return posters;
 };
@@ -36,38 +27,12 @@ export const getList = async (
 export const getListCached = async (
     listSlug: string
 ): Promise<LetterboxdPoster[]> => {
-    const cached = await cache.get(listSlug);
-    if (cached && Array.isArray(cached)) {
+    const cached = cache.get(listSlug);
+    if (cached) {
         return cached;
-    }
-    if (cached !== undefined) {
-        await cache.del(listSlug);
     }
 
     const posters = await getList(listSlug);
-    await cache.set(listSlug, posters, LIST_CACHE_TIMEOUT);
+    cache.set(listSlug, posters);
     return posters;
-};
-
-export const getListPaginated = async (
-    listSlug: string,
-    page: number
-): Promise<LetterboxdListPage> => {
-    return await getKanpai<LetterboxdListPage>(
-        `${LETTERBOXD_ORIGIN}${listSlug}page/${page}/`,
-        {
-            next: [
-                ".paginate-nextprev .next",
-                "[href]",
-                getFirstMatch(LETTERBOXD_NEXT_PAGE_REGEX),
-            ],
-            posters: [
-                '.posteritem > .react-component, [data-component-class*="LazyPoster"], .poster-list [data-poster-url*="film"], .poster-grid [data-poster-url*="film"]',
-                {
-                    slug: ["$", "[data-target-link]"],
-                    title: ["$", "[data-item-name]"],
-                },
-            ],
-        }
-    );
 };

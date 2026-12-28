@@ -1,112 +1,96 @@
-import redis from "redis";
-import { logger } from "../logger";
+/**
+ * In-process cache with a TTL per namespace and one shared size limit.
+ * The least recently used entries are evicted once the limit is reached.
+ *
+ * Values are stored as JSON strings on purpose:
+ * - scraped strings can be slices which keep the entire source page in memory,
+ *   serializing detaches them from it
+ * - callers always get their own copy, so they can't corrupt cached data
+ * - the length gives us a cheap measure of how much we're storing
+ */
+export interface Cache<T> {
+    get(key: string): T | undefined;
+    set(key: string, value: T): void;
+}
 
-const log = logger.child({ module: "Cache" });
+interface Entry {
+    json: string;
+    expiresAt: number;
+}
 
-export const cache = redis.createClient({
-    url: process.env.REDIS_URL,
-    ...(process.env.REDIS_URL?.startsWith("rediss://")
-        ? { tls: { rejectUnauthorized: false } }
-        : {}),
-});
+// In characters, which is 1-2 bytes each.
+const DEFAULT_MAX_SIZE = 32 * 1024 * 1024;
 
-cache.on("error", (err) => {
-    log.error("Redis error", err);
-});
+export class CacheStore {
+    // Maps iterate in insertion order, so the first key is always the least recently used.
+    private entries = new Map<string, Entry>();
+    private size = 0;
 
-cache.on("ready", () => {
-    log.info("Redis ready");
-});
+    constructor(private maxSize: number = DEFAULT_MAX_SIZE) {}
 
-let isDegraded = false;
-
-const onCommandFailed = (command: string, key: string, err: any): void => {
-    const message = `Redis ${command} failed for '${key}', continuing without cache`;
-    if (isDegraded) {
-        log.debug(message, err);
-        return;
-    }
-    isDegraded = true;
-    log.warn(message, err);
-};
-
-const onCommandSucceeded = (): void => {
-    isDegraded = false;
-};
-
-export const has = (key: string): Promise<boolean> =>
-    new Promise((resolve) => {
-        if (!key || !cache.connected) {
-            return resolve(false);
-        }
-        cache.exists(key, (err, data) => {
-            if (err) {
-                onCommandFailed("exists", key, err);
-                return resolve(false);
-            }
-            onCommandSucceeded();
-            resolve(data === 1);
-        });
-    });
-
-export const get = <T = any>(key: string): Promise<T | undefined> =>
-    new Promise((resolve) => {
-        if (!key || !cache.connected) {
-            // Treat an unavailable cache as a miss so we fall back to
-            // fetching live instead of failing the request.
-            return resolve(undefined);
-        }
-        cache.get(key, (err, data) => {
-            if (err) {
-                onCommandFailed("get", key, err);
-                return resolve(undefined);
-            }
-            onCommandSucceeded();
-            try {
-                resolve(JSON.parse(data));
-            } catch (e) {
-                onCommandFailed("get", key, e);
-                resolve(undefined);
-            }
-        });
-    });
-
-export const set = (key: string, value: any, ttl?: number): Promise<void> =>
-    new Promise((resolve) => {
-        if (!cache.connected) {
-            return resolve();
-        }
-
-        const cb = (err: any) => {
-            if (err) {
-                onCommandFailed("set", key, err);
-            } else {
-                onCommandSucceeded();
-            }
-            resolve();
+    /**
+     * Keys are prefixed with the namespace, so different kinds of data
+     * can never overwrite each other, even if they share a slug.
+     */
+    namespace<T>(name: string, ttlSeconds: number): Cache<T> {
+        return {
+            get: (key) => {
+                const json = this.read(`${name}:${key}`);
+                return json === undefined ? undefined : JSON.parse(json);
+            },
+            set: (key, value) =>
+                this.write(
+                    `${name}:${key}`,
+                    JSON.stringify(value),
+                    ttlSeconds * 1000
+                ),
         };
+    }
 
-        value = JSON.stringify(value);
-
-        if (ttl) {
-            cache.set(key, value, "EX", ttl, cb);
-        } else {
-            cache.set(key, value, cb);
+    private read(key: string): string | undefined {
+        const entry = this.entries.get(key);
+        if (!entry) {
+            return undefined;
         }
-    });
+        if (entry.expiresAt <= Date.now()) {
+            this.remove(key);
+            return undefined;
+        }
+        // Re-insert to mark as recently used.
+        this.entries.delete(key);
+        this.entries.set(key, entry);
+        return entry.json;
+    }
 
-export const del = (key: string): Promise<void> =>
-    new Promise((resolve) => {
-        if (!cache.connected) {
-            return resolve();
+    private write(key: string, json: string, ttl: number): void {
+        this.remove(key);
+
+        const size = key.length + json.length;
+        if (size > this.maxSize) {
+            return;
         }
 
-        cache.del(key, (err) => {
-            if (err) {
-                onCommandFailed("del", key, err);
-            } else {
-                onCommandSucceeded();
+        for (const oldestKey of this.entries.keys()) {
+            if (this.size + size <= this.maxSize) {
+                break;
             }
-            resolve();
-        });
-    });
+            this.remove(oldestKey);
+        }
+
+        this.entries.set(key, { json, expiresAt: Date.now() + ttl });
+        this.size += size;
+    }
+
+    private remove(key: string): void {
+        const entry = this.entries.get(key);
+        if (entry) {
+            this.entries.delete(key);
+            this.size -= key.length + entry.json.length;
+        }
+    }
+}
+
+const store = new CacheStore();
+
+export const createCache = <T>(name: string, ttlSeconds: number): Cache<T> =>
+    store.namespace<T>(name, ttlSeconds);

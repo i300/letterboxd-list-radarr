@@ -1,3 +1,20 @@
+# 2.0.0
+
+First version of the fork, made for running locally.
+
+- Replace redis with an in-memory cache. `REDIS_URL` is no longer used
+- Movie details and lists can no longer overwrite each other in the cache
+- Replace axios and kanpai-scraper with `fetch`, htmlparser2 and css-select. Update all other vulnerable dependencies
+- Only send requests to letterboxd.com, even if redirected. Check redirects against the robots.txt, too
+- Limit duration and size of requests to letterboxd
+- Reject paths containing control characters, which allowed forging log lines
+- Shut down immediately on SIGTERM and SIGINT
+- Add `HOST` to configure the address to listen on
+- Docker image runs as non-root, without capabilities and with a read-only filesystem. It no longer contains npm, yarn or a compiler
+- Remove render and heroku setup
+- Fail the build on type errors
+- Add tests
+
 # 1.3.0
 
 - Add support for user review lists (`/screeny05/reviews/`) (Thank you @benjroy)

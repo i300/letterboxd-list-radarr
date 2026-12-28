@@ -1,8 +1,7 @@
 import pLimit from "p-limit";
-import { LetterboxdPoster } from "./list";
 import { getCachedMovieDetail } from "./movie-details";
-import { getKanpai, LETTERBOXD_ORIGIN } from "./util";
-import * as cache from "../cache/index";
+import { getPage, selectPosters } from "./util";
+import { createCache } from "../cache";
 import { logger } from "../logger";
 
 const studioLogger = logger.child({ module: "Studio" });
@@ -17,21 +16,17 @@ export interface LetterboxdStudioFilm {
     tmdb?: string;
 }
 
+const cache = createCache<LetterboxdStudioFilm[]>(
+    "studio",
+    STUDIO_CACHE_TIMEOUT
+);
+
 // Letterboxd's Cloudflare challenges /studio/<slug>/page/<n>/ requests (even page/1/),
 // so unlike regular lists, only the default unpaginated page is fetched here.
 export const getStudio = async (
     studioSlug: string
 ): Promise<LetterboxdStudioFilm[]> => {
-    const posters = await getKanpai<LetterboxdPoster[]>(
-        `${LETTERBOXD_ORIGIN}${studioSlug}`,
-        [
-            '.posteritem > .react-component, [data-component-class*="LazyPoster"], .poster-list [data-poster-url*="film"], .poster-grid [data-poster-url*="film"]',
-            {
-                slug: ["$", "[data-target-link]"],
-                title: ["$", "[data-item-name]"],
-            },
-        ]
-    );
+    const posters = selectPosters(await getPage(studioSlug));
 
     // Each studio entry is enriched with its imdb/tmdb ids.
     const limit = pLimit(7);
@@ -56,15 +51,12 @@ export const getStudio = async (
 export const getStudioCached = async (
     studioSlug: string
 ): Promise<LetterboxdStudioFilm[]> => {
-    const cached = await cache.get(studioSlug);
-    if (cached && Array.isArray(cached)) {
+    const cached = cache.get(studioSlug);
+    if (cached) {
         return cached;
-    }
-    if (cached !== undefined) {
-        await cache.del(studioSlug);
     }
 
     const posters = await getStudio(studioSlug);
-    await cache.set(studioSlug, posters, STUDIO_CACHE_TIMEOUT);
+    cache.set(studioSlug, posters);
     return posters;
 };

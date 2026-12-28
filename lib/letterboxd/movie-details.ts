@@ -1,10 +1,12 @@
 import pLimit from "p-limit";
-import { getKanpai, getFirstMatch, LETTERBOXD_ORIGIN } from "./util";
-import * as cache from "../cache/index";
+import { ScrapeContext, selectAttribute, selectText } from "../scraper";
+import { getFirstMatch, getPage } from "./util";
+import { createCache } from "../cache";
 import { logger } from "../logger";
 
 const moviesLogger = logger.child({ module: "MoviesDetails" });
 
+// Cache movie details for 30 days
 const MOVIE_CACHE_TIMEOUT = 30 * 24 * 60 * 60;
 
 const IMDB_REGEX = /imdb\.com\/title\/(.*?)(\/|$)/i;
@@ -17,6 +19,8 @@ export interface LetterboxdMovieDetails {
     imdb: string;
     tmdb?: string;
 }
+
+const cache = createCache<LetterboxdMovieDetails>("movie", MOVIE_CACHE_TIMEOUT);
 
 export const getMoviesDetailCached = async (
     slugs: string[],
@@ -51,39 +55,37 @@ export const getMoviesDetailCached = async (
     return movies.filter((movie): movie is LetterboxdMovieDetails => !!movie);
 };
 
-export const getMovieDetail = async (slug: string) => {
-    const details = await getKanpai<LetterboxdMovieDetails>(
-        `${LETTERBOXD_ORIGIN}${slug}`,
-        {
-            name: ".headline-1",
-            published: "a[href^='/films/year']",
-            imdb: [
-                '[data-track-action="imdb" i]',
-                "[href]",
-                getFirstMatch(IMDB_REGEX),
-            ],
-            tmdb: [
-                '[data-track-action="tmdb" i]',
-                "[href]",
-                getFirstMatch(TMDB_REGEX),
-            ],
-        }
-    );
-    details.slug = slug;
-    return details;
-};
+export const parseMovieDetail = (
+    slug: string,
+    page: ScrapeContext
+): LetterboxdMovieDetails => ({
+    slug,
+    name: selectText(page, ".headline-1"),
+    published: selectText(page, "a[href^='/films/year']"),
+    imdb: getFirstMatch(
+        IMDB_REGEX,
+        selectAttribute(page, '[data-track-action="imdb" i]', "href")
+    ),
+    tmdb: getFirstMatch(
+        TMDB_REGEX,
+        selectAttribute(page, '[data-track-action="tmdb" i]', "href")
+    ),
+});
+
+export const getMovieDetail = async (slug: string) =>
+    parseMovieDetail(slug, await getPage(slug));
 
 export const getCachedMovieDetail = async (slug: string) => {
-    const cached = await cache.get<LetterboxdMovieDetails>(slug);
+    const cached = cache.get(slug);
     if (cached) {
-        moviesLogger.debug(`Fetched '${slug}' from redis.`);
+        moviesLogger.debug(`Fetched '${slug}' from cache.`);
         return cached;
     }
 
     const data = await getMovieDetail(slug);
     moviesLogger.debug(`Fetched '${slug}' live.`);
 
-    await cache.set(slug, data, MOVIE_CACHE_TIMEOUT);
+    cache.set(slug, data);
 
     return data;
 };
