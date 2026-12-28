@@ -13,6 +13,9 @@ RUN chmod -R a+rX dist node_modules package.json
 FROM docker.io/library/alpine:3.23
 
 RUN apk add --no-cache nodejs
+# For an optional volume to keep the cache in. New volumes take over these
+# permissions, which makes them writable no matter which user we're running as.
+RUN mkdir -m 1777 /data
 WORKDIR /app
 COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules

@@ -18,7 +18,12 @@ export const getList = async (
     let nextPage: number | null = 1;
     while (nextPage) {
         const page = await getPage(`${listSlug}page/${nextPage}/`);
-        posters.push(...selectPosters(page));
+        const pagePosters = selectPosters(page);
+        // We only get here if the previous page linked to this one.
+        if (nextPage > 1 && pagePosters.length === 0) {
+            throw new Error(`Page ${nextPage} of the list is empty`);
+        }
+        posters.push(...pagePosters);
         nextPage = selectNextPage(page, nextPage);
     }
     return posters;
@@ -33,6 +38,9 @@ export const getListCached = async (
     }
 
     const posters = await getList(listSlug);
-    cache.set(listSlug, posters);
+    // Might also be an error page, so don't hold on to it.
+    if (posters.length > 0) {
+        cache.set(listSlug, posters);
+    }
     return posters;
 };

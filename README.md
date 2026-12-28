@@ -23,6 +23,8 @@ If there are any problems with v3, feel free to open an issue.
 
 ### Supported Lists:
 
+**Note:** As of December 2026, letterboxd's Cloudflare protection may answer requests for filmographies, collections, popular movies and studios with a 403 error. Watchlists and regular lists work.
+
 -   Watchlists: https://letterboxd.com<b>/screeny05/watchlist/</b>
 -   Regular Lists: https://letterboxd.com<b>/screeny05/list/jackie-chan-the-definitive-list/</b>
 -   Watched Movies: https://letterboxd.com<b>/screeny05/films/</b>
@@ -97,11 +99,18 @@ Following environment-params are supported:
 -   `PORT` - The http-port which the application listens on. Defaults to `5000`
 -   `HOST` - The address which the application listens on. Defaults to `0.0.0.0`, which is all interfaces
 -   `LOG_LEVEL` - Set to `info` for fewer logs. Defaults to `debug`
+-   `CACHE_FILE` - File to keep the cache in. Not set by default, which only keeps it in memory
 -   `USER_AGENT` - Allows you to set your own user-agent string
 
 ### Caching
 
-Lists are cached for 30 minutes, popular movies for 2 hours and movie details for 30 days. The cache is kept in memory and limited in size, so there is nothing to set up. It starts empty after a restart, which makes the first request for every list slower.
+Lists are cached for 30 minutes, popular movies for 2 hours and movie details for 30 days. Movies without a tmdb-id are checked again after a day. The cache is kept in memory and limited in size.
+
+Set `CACHE_FILE` to keep it across restarts. It's saved every 5 minutes and on shutdown. The provided docker-compose.yml already does this, using a volume.
+
+### If letterboxd is unavailable
+
+Temporary errors are retried twice. If a movie still can't be fetched, the entire request fails instead of returning an incomplete list, as radarr might otherwise remove the missing movies. Everything fetched up to that point stays cached, so the next attempt continues from there. Movies which don't exist anymore are skipped.
 
 ## Development
 

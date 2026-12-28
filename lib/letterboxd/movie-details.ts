@@ -1,5 +1,6 @@
 import pLimit from "p-limit";
 import { ScrapeContext, selectAttribute, selectText } from "../scraper";
+import { HttpError } from "../http";
 import { getFirstMatch, getPage } from "./util";
 import { createCache } from "../cache";
 import { logger } from "../logger";
@@ -8,6 +9,9 @@ const moviesLogger = logger.child({ module: "MoviesDetails" });
 
 // Cache movie details for 30 days
 const MOVIE_CACHE_TIMEOUT = 30 * 24 * 60 * 60;
+
+// New movies often get their tmdb-id later on, so check again after a day
+const INCOMPLETE_MOVIE_CACHE_TIMEOUT = 24 * 60 * 60;
 
 const IMDB_REGEX = /imdb\.com\/title\/(.*?)(\/|$)/i;
 const TMDB_REGEX = /themoviedb\.org\/movie\/(.*?)(\/|$)/;
@@ -22,6 +26,10 @@ export interface LetterboxdMovieDetails {
 
 const cache = createCache<LetterboxdMovieDetails>("movie", MOVIE_CACHE_TIMEOUT);
 
+/**
+ * Fails if any of the movies can't be fetched. An incomplete list has to be
+ * noticeable, as radarr may remove movies which are no longer on a list.
+ */
 export const getMoviesDetailCached = async (
     slugs: string[],
     concurrencyLimit: number = 7,
@@ -42,7 +50,12 @@ export const getMoviesDetailCached = async (
                 try {
                     return await getCachedMovieDetail(slug);
                 } catch (e: any) {
-                    moviesLogger.error(`Error fetching '${slug}'.`);
+                    // The movie itself is gone, there's no point in trying again.
+                    if (e instanceof HttpError && [404, 410].includes(e.status)) {
+                        moviesLogger.warn(`'${slug}' doesn't exist, skipping.`);
+                        return;
+                    }
+                    throw new Error(`Error fetching '${slug}' - ${e?.message}`);
                 }
             });
 
@@ -72,8 +85,14 @@ export const parseMovieDetail = (
     ),
 });
 
-export const getMovieDetail = async (slug: string) =>
-    parseMovieDetail(slug, await getPage(slug));
+export const getMovieDetail = async (slug: string) => {
+    const details = parseMovieDetail(slug, await getPage(slug));
+    // Every movie has a name, so this is an error page or an unknown structure.
+    if (!details.name) {
+        throw new Error("Page doesn't look like a movie");
+    }
+    return details;
+};
 
 export const getCachedMovieDetail = async (slug: string) => {
     const cached = cache.get(slug);
@@ -85,7 +104,11 @@ export const getCachedMovieDetail = async (slug: string) => {
     const data = await getMovieDetail(slug);
     moviesLogger.debug(`Fetched '${slug}' live.`);
 
-    cache.set(slug, data);
+    cache.set(
+        slug,
+        data,
+        data.tmdb ? MOVIE_CACHE_TIMEOUT : INCOMPLETE_MOVIE_CACHE_TIMEOUT
+    );
 
     return data;
 };

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { CacheStore } from "../lib/cache";
 
@@ -48,4 +51,45 @@ test("skips values larger than the whole cache", () => {
     cache.set("c", "x".repeat(20));
     assert.equal(cache.get("c"), undefined);
     assert.equal(cache.get("a"), "b");
+});
+
+test("survives restarts", (t) => {
+    const directory = mkdtempSync(join(tmpdir(), "cache-test-"));
+    t.after(() => rmSync(directory, { recursive: true }));
+    const file = join(directory, "cache.json");
+    t.mock.timers.enable({ apis: ["Date"] });
+
+    const before = new CacheStore();
+    before.load(file);
+    before.namespace<string>("n", 60).set("long", "a");
+    before.namespace<string>("n", 60).set("short", "b", 10);
+    before.save(file);
+    assert.deepEqual(readdirSync(directory), ["cache.json"]);
+
+    t.mock.timers.tick(30_000);
+    const store = new CacheStore();
+    store.load(file);
+    const cache = store.namespace<string>("n", 60);
+    assert.equal(cache.get("long"), "a");
+    assert.equal(cache.get("short"), undefined);
+
+    // Loading must not extend the lifetime
+    t.mock.timers.tick(30_000);
+    assert.equal(cache.get("long"), undefined);
+});
+
+test("ignores damaged or unwritable files", (t) => {
+    const directory = mkdtempSync(join(tmpdir(), "cache-test-"));
+    t.after(() => rmSync(directory, { recursive: true }));
+    const file = join(directory, "cache.json");
+    for (const content of ["", "{", "null", "{}", `{"version":1}`, `{"version":1,"entries":[["n:a","{",9e15]]}`]) {
+        writeFileSync(file, content);
+        const store = new CacheStore();
+        store.load(file);
+        const cache = store.namespace<number>("n", 60);
+        assert.equal(cache.get("a"), undefined);
+        cache.set("a", 1);
+        store.save(join(directory, "missing", "cache.json"));
+        assert.equal(cache.get("a"), 1);
+    }
 });

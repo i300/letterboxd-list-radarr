@@ -8,6 +8,7 @@ import {
 import { sendChunkedJson } from "./lib/express/send-chunked-json";
 import { fetchPostersFromSlug } from "./lib/letterboxd";
 import { logger } from "./lib/logger";
+import { persistCache } from "./lib/cache";
 
 const appLogger = logger.child({ module: "App" });
 
@@ -17,7 +18,11 @@ const HOST = process.env.HOST || "0.0.0.0";
 const app = express();
 app.disable("x-powered-by");
 
-const server = app.listen(PORT, HOST, () =>
+const saveCache = process.env.CACHE_FILE
+    ? persistCache(process.env.CACHE_FILE)
+    : () => {};
+
+export const server = app.listen(PORT, HOST, () =>
     appLogger.info(`Listening on ${HOST}:${PORT}`)
 );
 
@@ -104,8 +109,9 @@ app.get(/(.*)/, async (req, res) => {
             () => !isConnectionOpen || chunk.isEnded
         );
     } catch (e: any) {
+        isFinished = true;
         appLogger.error(`Failed to fetch movies for ${slug} - ${e?.message}`);
-        chunk.fail(404, e?.message);
+        chunk.fail(502, e?.message);
         isConnectionOpen = false;
         return;
     }
@@ -118,6 +124,7 @@ app.get(/(.*)/, async (req, res) => {
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.once(signal, () => {
         appLogger.info(`Received ${signal}, shutting down`);
+        saveCache();
         server.close(() => process.exit(0));
         server.closeAllConnections();
     });

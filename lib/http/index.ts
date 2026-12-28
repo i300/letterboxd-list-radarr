@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { logger } from "../logger";
 import { RobotsGuard } from "./robots-guard";
 import { userAgentString } from "./user-agent";
@@ -9,6 +10,19 @@ export const LETTERBOXD_ORIGIN = "https://letterboxd.com";
 const REQUEST_TIMEOUT = 20 * 1000;
 const MAX_BODY_SIZE = 10 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
+
+// Wait this long before each retry, unless letterboxd tells us otherwise.
+const RETRY_DELAYS = [1000, 3000];
+const MAX_RETRY_DELAY = 10 * 1000;
+
+export class HttpError extends Error {
+    constructor(
+        readonly status: number,
+        readonly retryAfter: string | null = null
+    ) {
+        super(`Request failed with status code ${status}`);
+    }
+}
 
 /**
  * Paths come from user input and from scraped pages. Make sure that none of
@@ -66,8 +80,9 @@ const request = async (
 
         if (!response.ok) {
             await response.body?.cancel();
-            throw new Error(
-                `Request failed with status code ${response.status}`
+            throw new HttpError(
+                response.status,
+                response.headers.get("retry-after")
             );
         }
 
@@ -77,8 +92,39 @@ const request = async (
     throw new Error("Too many redirects");
 };
 
+const isTemporary = (e: unknown): boolean =>
+    e instanceof HttpError
+        ? e.status === 429 || e.status >= 500
+        : // Network errors and timeouts as thrown by fetch
+          e instanceof TypeError || (e as Error)?.name === "TimeoutError";
+
+const getRetryDelay = (e: unknown, defaultDelay: number): number => {
+    const retryAfter = e instanceof HttpError ? e.retryAfter : null;
+    return retryAfter && /^\d+$/.test(retryAfter)
+        ? Math.min(Number(retryAfter) * 1000, MAX_RETRY_DELAY)
+        : defaultDelay;
+};
+
+const requestWithRetry: typeof request = async (url, assertAllowed) => {
+    for (const defaultDelay of RETRY_DELAYS) {
+        try {
+            return await request(url, assertAllowed);
+        } catch (e) {
+            if (!isTemporary(e)) {
+                throw e;
+            }
+            const delay = getRetryDelay(e, defaultDelay);
+            httpLogger.warn(
+                `${(e as Error).message} (${url}), retrying in ${delay}ms`
+            );
+            await sleep(delay);
+        }
+    }
+    return await request(url, assertAllowed);
+};
+
 const robotsGuard = new RobotsGuard(`${LETTERBOXD_ORIGIN}/robots.txt`, (url) =>
-    request(url, () => {})
+    requestWithRetry(url, () => {})
 );
 
 export default async function get(url: string): Promise<string> {
@@ -86,7 +132,7 @@ export default async function get(url: string): Promise<string> {
         await robotsGuard.load();
     }
 
-    return await request(url, (currentUrl) => {
+    return await requestWithRetry(url, (currentUrl) => {
         if (!robotsGuard.isAllowed(currentUrl)) {
             httpLogger.error(
                 `Tried accessing robots.txt disallowed URL (${currentUrl}).`

@@ -1,6 +1,6 @@
 {
     "name": "letterboxd-list-radarr",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "description": "Convert Letterboxd-list to consumable data",
     "main": "dist/index.js",
     "author": "Sebastian Langer <sl@scn.cx>",

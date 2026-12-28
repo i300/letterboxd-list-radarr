@@ -3,17 +3,12 @@ import { userAgentString } from "./user-agent";
 
 export class RobotsGuard {
     isLoaded: boolean = false;
-    private isDisabled = false;
     private parsed: null | any = null;
 
     constructor(
         private robotsTxtUrl: string,
         private fetchText: (url: string) => Promise<string>
-    ) {
-        if (process.env.IOJUFZN && process.env.USER_AGENT) {
-            this.isDisabled = true;
-        }
-    }
+    ) {}
 
     async load(): Promise<void> {
         const robotsTxt = await this.fetchText(this.robotsTxtUrl);
@@ -22,7 +17,7 @@ export class RobotsGuard {
     }
 
     isAllowed(url: string): boolean {
-        if (!this.parsed || this.isDisabled) {
+        if (!this.parsed) {
             return true;
         }
 

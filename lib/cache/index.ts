@@ -1,3 +1,8 @@
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { logger } from "../logger";
+
+const log = logger.child({ module: "Cache" });
+
 /**
  * In-process cache with a TTL per namespace and one shared size limit.
  * The least recently used entries are evicted once the limit is reached.
@@ -10,7 +15,8 @@
  */
 export interface Cache<T> {
     get(key: string): T | undefined;
-    set(key: string, value: T): void;
+    /** Uses the TTL of the namespace, unless a different one is given. */
+    set(key: string, value: T, ttlSeconds?: number): void;
 }
 
 interface Entry {
@@ -21,10 +27,14 @@ interface Entry {
 // In characters, which is 1-2 bytes each.
 const DEFAULT_MAX_SIZE = 32 * 1024 * 1024;
 
+const FILE_VERSION = 1;
+const SAVE_INTERVAL = 5 * 60 * 1000;
+
 export class CacheStore {
     // Maps iterate in insertion order, so the first key is always the least recently used.
     private entries = new Map<string, Entry>();
     private size = 0;
+    private hasUnsavedChanges = false;
 
     constructor(private maxSize: number = DEFAULT_MAX_SIZE) {}
 
@@ -32,19 +42,66 @@ export class CacheStore {
      * Keys are prefixed with the namespace, so different kinds of data
      * can never overwrite each other, even if they share a slug.
      */
-    namespace<T>(name: string, ttlSeconds: number): Cache<T> {
+    namespace<T>(name: string, defaultTtlSeconds: number): Cache<T> {
         return {
             get: (key) => {
                 const json = this.read(`${name}:${key}`);
                 return json === undefined ? undefined : JSON.parse(json);
             },
-            set: (key, value) =>
+            set: (key, value, ttlSeconds = defaultTtlSeconds) =>
                 this.write(
                     `${name}:${key}`,
                     JSON.stringify(value),
-                    ttlSeconds * 1000
+                    Date.now() + ttlSeconds * 1000
                 ),
         };
+    }
+
+    /**
+     * Restore entries from a file. The cache can always be rebuilt,
+     * so a missing or damaged file only means that we start without them.
+     */
+    load(file: string): void {
+        try {
+            const { version, entries } = JSON.parse(readFileSync(file, "utf8"));
+            if (version !== FILE_VERSION) {
+                throw new Error(`Unknown version ${version}`);
+            }
+            for (const [key, json, expiresAt] of entries) {
+                JSON.parse(json);
+                if (expiresAt > Date.now()) {
+                    this.write(key, json, expiresAt);
+                }
+            }
+            log.info(`Loaded ${this.entries.size} entries from ${file}`);
+        } catch (e: any) {
+            if (e?.code !== "ENOENT") {
+                log.warn(`Could not load ${file} - ${e?.message}`);
+            }
+        }
+        this.hasUnsavedChanges = false;
+    }
+
+    save(file: string): void {
+        if (!this.hasUnsavedChanges) {
+            return;
+        }
+        const now = Date.now();
+        const entries = [...this.entries]
+            .filter(([, entry]) => entry.expiresAt > now)
+            .map(([key, { json, expiresAt }]) => [key, json, expiresAt]);
+        try {
+            // Replace the file in one step, so it's never left half-written.
+            writeFileSync(
+                `${file}.tmp`,
+                JSON.stringify({ version: FILE_VERSION, entries }),
+                { mode: 0o600 }
+            );
+            renameSync(`${file}.tmp`, file);
+            this.hasUnsavedChanges = false;
+        } catch (e: any) {
+            log.warn(`Could not save ${file} - ${e?.message}`);
+        }
     }
 
     private read(key: string): string | undefined {
@@ -62,7 +119,7 @@ export class CacheStore {
         return entry.json;
     }
 
-    private write(key: string, json: string, ttl: number): void {
+    private write(key: string, json: string, expiresAt: number): void {
         this.remove(key);
 
         const size = key.length + json.length;
@@ -77,8 +134,9 @@ export class CacheStore {
             this.remove(oldestKey);
         }
 
-        this.entries.set(key, { json, expiresAt: Date.now() + ttl });
+        this.entries.set(key, { json, expiresAt });
         this.size += size;
+        this.hasUnsavedChanges = true;
     }
 
     private remove(key: string): void {
@@ -94,3 +152,14 @@ const store = new CacheStore();
 
 export const createCache = <T>(name: string, ttlSeconds: number): Cache<T> =>
     store.namespace<T>(name, ttlSeconds);
+
+/**
+ * Keep the cache in a file, so it survives restarts.
+ * Returns a function to save it right away.
+ */
+export const persistCache = (file: string): (() => void) => {
+    const save = () => store.save(file);
+    store.load(file);
+    setInterval(save, SAVE_INTERVAL).unref();
+    return save;
+};

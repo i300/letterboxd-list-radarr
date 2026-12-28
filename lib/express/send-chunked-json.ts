@@ -6,8 +6,8 @@ const chunkLogger = logger.child({ module: "SendChunkedJson" });
 // Send keep-alive every 5 seconds.
 const KEEP_ALIVE_INTERVAL = 5 * 1000;
 
-// If no push happened after 30 seconds, close connection.
-const PUSH_TIMEOUT = 30 * 1000;
+// If no push happened after 90 seconds, close connection.
+const PUSH_TIMEOUT = 90 * 1000;
 
 /**
  * Stream array of objects as JSON to client.
@@ -104,10 +104,16 @@ export const sendChunkedJson = (res: Response) => {
                 return;
             }
 
-            if (!res.headersSent) {
-                res.status(code);
+            if (res.headersSent) {
+                // It's too late for a status code. Abort without finishing the
+                // response, so the client can't mistake it for a complete list.
+                chunkLogger.warn(`Aborting unfinished response - ${message}`);
+                markEnded();
+                res.destroy();
+                return;
             }
 
+            res.status(code);
             chunk.push({ message });
             chunk.end();
         },

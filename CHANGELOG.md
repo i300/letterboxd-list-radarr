@@ -1,3 +1,11 @@
+# 2.1.0
+
+- Fail the request if a movie can't be fetched, instead of returning an incomplete list which looks complete. The same goes for timeouts and empty pages within a list
+- Retry temporary errors from letterboxd
+- Don't cache pages which aren't movies. Check movies without a tmdb-id again after a day instead of 30
+- Add `CACHE_FILE` to keep the cache across restarts
+- Remove undocumented environment variable which disabled the robots.txt check
+
 # 2.0.0
 
 First version of the fork, made for running locally.
